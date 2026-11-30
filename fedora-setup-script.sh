@@ -12,9 +12,7 @@ set -Eeuo pipefail
 #   - Never abort because an optional package is unavailable
 #   - Continue after non-critical network/package/configuration failures
 #   - Preserve existing user configuration where practical
-#   - Install Google Chrome Beta when available
-#   - Fall back to Google's official Chrome Beta RPM if the repo package
-#     cannot be resolved
+#   - Install Google Chrome Beta from Google's direct RPM download
 ###############################################################################
 
 readonly SCRIPT_NAME="${0##*/}"
@@ -217,8 +215,60 @@ else
     record_warning "Fedora upgrade failed or was incomplete."
 fi
 
+
 ###############################################################################
-# 3. RPM Fusion
+# 3. Google Chrome Beta
+###############################################################################
+
+log "Installing Google Chrome Beta"
+
+install_chrome_beta() {
+    if rpm -q google-chrome-beta >/dev/null 2>&1; then
+        ok "Google Chrome Beta is already installed."
+        return 0
+    fi
+
+    local arch
+    local rpm_url
+    local temp_rpm
+
+    case "$(uname -m)" in
+        x86_64)
+            rpm_url="https://dl.google.com/linux/direct/google-chrome-beta_current_x86_64.rpm"
+            ;;
+        aarch64)
+            rpm_url="https://dl.google.com/linux/direct/google-chrome-beta_current_aarch64.rpm"
+            ;;
+        *)
+            warn "Google Chrome Beta is not configured for this architecture: $(uname -m)"
+            record_warning "Google Chrome Beta unavailable for this architecture."
+            return 0
+            ;;
+    esac
+
+    temp_rpm="$(mktemp --suffix=.rpm)"
+
+    if curl --fail --location --retry 3 --output "$temp_rpm" "$rpm_url"; then
+        if sudo dnf install -y "$temp_rpm"; then
+            ok "Google Chrome Beta installed from Google's official RPM download."
+            record_success "Google Chrome Beta installed."
+        else
+            warn "Google Chrome Beta installation failed."
+            record_warning "Google Chrome Beta installation failed."
+        fi
+    else
+        warn "Google Chrome Beta RPM download failed."
+        record_warning "Google Chrome Beta RPM download failed."
+    fi
+
+    rm -f "$temp_rpm"
+    return 0
+}
+
+install_chrome_beta
+
+###############################################################################
+# 4. RPM Fusion
 ###############################################################################
 
 log "Ensuring RPM Fusion repositories are installed"
@@ -249,7 +299,7 @@ else
 fi
 
 ###############################################################################
-# 4. Microsoft VS Code repository
+# 5. Microsoft VS Code repository
 ###############################################################################
 
 log "Ensuring the Visual Studio Code repository is configured"
@@ -280,38 +330,6 @@ EOF_REPO
     fi
 else
     ok "Visual Studio Code repository already configured."
-fi
-
-###############################################################################
-# 5. Google Chrome repository
-###############################################################################
-
-log "Ensuring the official Google Chrome RPM repository is configured"
-
-GOOGLE_CHROME_REPO_FILE="/etc/yum.repos.d/google-chrome.repo"
-
-if [[ ! -f "$GOOGLE_CHROME_REPO_FILE" ]]; then
-    if sudo rpm --import https://dl.google.com/linux/linux_signing_key.pub; then
-        if sudo tee "$GOOGLE_CHROME_REPO_FILE" >/dev/null <<'EOF_GOOGLE_REPO'
-[google-chrome]
-name=google-chrome
-baseurl=https://dl.google.com/linux/chrome/rpm/stable/$basearch
-enabled=1
-gpgcheck=1
-gpgkey=https://dl.google.com/linux/linux_signing_key.pub
-EOF_GOOGLE_REPO
-        then
-            ok "Google Chrome RPM repository configured."
-        else
-            warn "Could not create the Google Chrome repository file."
-            record_warning "Could not create the Google Chrome repository file."
-        fi
-    else
-        warn "Could not import Google's signing key."
-        record_warning "Could not import Google's signing key."
-    fi
-else
-    ok "Google Chrome RPM repository already configured."
 fi
 
 ###############################################################################
@@ -383,90 +401,7 @@ for package in "${OPTIONAL_PACKAGES[@]}"; do
 done
 
 ###############################################################################
-# 9. Google Chrome Beta
-###############################################################################
-
-log "Installing Google Chrome Beta"
-
-install_chrome_beta() {
-    # Already installed?
-    if rpm -q google-chrome-beta >/dev/null 2>&1; then
-        ok "Google Chrome Beta is already installed."
-        return 0
-    fi
-
-    # First attempt: package from the configured Google repository.
-    printf '%s\n' "Trying google-chrome-beta from the configured Google repository..."
-
-    if sudo dnf install -y google-chrome-beta >/dev/null 2>&1; then
-        ok "Google Chrome Beta installed from the Google RPM repository."
-        record_success "Google Chrome Beta installed."
-        return 0
-    fi
-
-    warn "google-chrome-beta was not available through DNF."
-
-    # Direct official Google RPM fallback.
-    local arch
-    local rpm_url
-    local temp_rpm
-
-    arch="$(uname -m)"
-
-    case "$arch" in
-        x86_64)
-            rpm_url="https://dl.google.com/linux/direct/google-chrome-beta_current_x86_64.rpm"
-            ;;
-        aarch64)
-            rpm_url="https://dl.google.com/linux/direct/google-chrome-beta_current_aarch64.rpm"
-            ;;
-        *)
-            warn "No Chrome Beta fallback RPM is configured for architecture: $arch"
-            record_warning "Chrome Beta unavailable for architecture $arch."
-            return 0
-            ;;
-    esac
-
-    if ! command -v curl >/dev/null 2>&1; then
-        warn "curl is unavailable; cannot download the Chrome Beta fallback RPM."
-        record_warning "Chrome Beta fallback could not run because curl is unavailable."
-        return 0
-    fi
-
-    temp_rpm="$(mktemp --suffix=.rpm)"
-
-    if curl \
-        --fail \
-        --location \
-        --retry 3 \
-        --retry-delay 2 \
-        --connect-timeout 15 \
-        --max-time 300 \
-        --output "$temp_rpm" \
-        "$rpm_url"
-    then
-        if sudo dnf install -y "$temp_rpm"; then
-            ok "Google Chrome Beta installed from Google's official RPM download."
-            record_success "Google Chrome Beta installed."
-            rm -f "$temp_rpm"
-            return 0
-        fi
-
-        warn "The downloaded Chrome Beta RPM could not be installed."
-        record_warning "Downloaded Chrome Beta RPM could not be installed."
-    else
-        warn "Could not download the Chrome Beta RPM."
-        record_warning "Could not download Chrome Beta RPM."
-    fi
-
-    rm -f "$temp_rpm"
-    return 0
-}
-
-install_chrome_beta
-
-###############################################################################
-# 10. GitHub CLI authentication
+# 9. GitHub CLI authentication
 ###############################################################################
 
 log "Configuring GitHub CLI authentication"
@@ -508,7 +443,7 @@ else
 fi
 
 ###############################################################################
-# 11. Oh My Zsh
+# 10. Oh My Zsh
 ###############################################################################
 
 log "Installing/updating Oh My Zsh"
@@ -646,7 +581,7 @@ EOF_OMZ
 fi
 
 ###############################################################################
-# 12. VS Code configuration
+# 11. VS Code configuration
 ###############################################################################
 
 log "Configuring VS Code as the default text editor"
@@ -735,7 +670,7 @@ EOF_EDITOR
 fi
 
 ###############################################################################
-# 13. KDE fonts
+# 12. KDE fonts
 ###############################################################################
 
 log "Configuring KDE fonts"
@@ -776,7 +711,7 @@ else
 fi
 
 ###############################################################################
-# 14. NumLock
+# 13. NumLock
 ###############################################################################
 
 log "Enabling NumLock for KDE Plasma and Plasma Login Manager"
@@ -827,7 +762,7 @@ else
 fi
 
 ###############################################################################
-# 15. KDE/system tweaks
+# 14. KDE/system tweaks
 ###############################################################################
 
 log "Applying KDE/system tweaks"
@@ -857,7 +792,7 @@ run_optional \
     sudo rm -f -- /etc/xdg/autostart/org.gnome.Software.desktop
 
 ###############################################################################
-# 16. systemd journal limits
+# 15. systemd journal limits
 ###############################################################################
 
 log "Configuring systemd journal limits"
@@ -884,7 +819,7 @@ else
 fi
 
 ###############################################################################
-# 17. UEFI BootOrder
+# 16. UEFI BootOrder
 ###############################################################################
 
 log "Checking UEFI boot order"
@@ -951,7 +886,7 @@ else
 fi
 
 ###############################################################################
-# 18. Set Zsh as login shell
+# 17. Set Zsh as login shell
 ###############################################################################
 
 log "Setting Zsh as the default shell"
@@ -984,7 +919,7 @@ else
 fi
 
 ###############################################################################
-# 19. Final maintenance
+# 18. Final maintenance
 ###############################################################################
 
 log "Running final maintenance"
@@ -1026,7 +961,7 @@ else
 fi
 
 ###############################################################################
-# 20. Morphe Desktop
+# 19. Morphe Desktop
 ###############################################################################
 
 log "Installing Morphe Desktop"
@@ -1067,7 +1002,7 @@ if [[ -n "$MORPHE_INSTALL_TMP" ]]; then
 fi
 
 ###############################################################################
-# 21. Final status
+# 20. Final status
 ###############################################################################
 
 printf '\n'
